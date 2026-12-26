@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import csv
 import datetime as dt
-import fcntl
 import glob
 import hashlib
 import io
@@ -258,10 +257,31 @@ class FileMigration:
     def _lock(self):
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         lock = self.root / '.lock'
-        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'a') as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            yield
+        if os.name == 'nt':
+            import msvcrt
+
+            # Windows has no O_NOFOLLOW. Verify the opened file against the
+            # directory entry before locking, without writing to the target.
+            if lock.is_symlink():
+                raise MigrationError("Migration lock must not be a symbolic link.")
+            with lock.open('a+b') as handle:
+                entry = lock.lstat()
+                if not stat.S_ISREG(entry.st_mode) or not os.path.samestat(entry, os.fstat(handle.fileno())):
+                    raise MigrationError("Unsafe migration lock file.")
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'a') as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                yield
 
     def stage(self, stage_id: str, provider: str | None = None) -> tuple[Path, dict]:
         if not re.fullmatch(r'[a-f0-9]{32}', stage_id):
