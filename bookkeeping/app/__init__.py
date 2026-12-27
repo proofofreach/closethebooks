@@ -73,20 +73,26 @@ def save_statement_upload(
         try:
             with destination.open("xb") as target:
                 total = 0
+                hasher = hashlib.sha256()
                 while chunk := upload.stream.read(1024 * 1024):
                     total += len(chunk)
                     if total > max_bytes:
                         raise ValueError("Statement files must be 20 MB or smaller.")
                     target.write(chunk)
+                    hasher.update(chunk)
             # Reuse identical evidence for this account. Renamed copies change
             # synthetic transaction IDs and otherwise conflict during preparation.
-            digest = hashlib.sha256(destination.read_bytes()).digest()
+            digest = hasher.digest()
             for existing in sorted(inbox.iterdir()):
                 if existing == destination or not existing.is_file():
                     continue
                 if not existing.name.startswith(f"{account_key}--") or existing.suffix.lower() != suffix:
                     continue
-                if existing.stat().st_size == total and hashlib.sha256(existing.read_bytes()).digest() == digest:
+                if existing.stat().st_size != total:
+                    continue
+                with existing.open("rb") as candidate:
+                    existing_digest = hashlib.file_digest(candidate, "sha256").digest()
+                if existing_digest == digest:
                     destination.unlink()
                     return existing
             return destination
